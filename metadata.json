@@ -1,0 +1,5 @@
+{
+  "name": "NetVision Pro",
+  "description": "Enterprise network infrastructure management dashboard simulating Zabbix integration, realtime monitoring, and Gemini AI-powered network analysis.",
+  "requestFramePermissions": []
+}

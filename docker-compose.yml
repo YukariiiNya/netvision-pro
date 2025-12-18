@@ -1,0 +1,236 @@
+services:
+  # MySQL для Zabbix
+  mysql:
+    image: mysql:8.0
+    container_name: netvision-mysql
+    restart: always
+    environment:
+      MYSQL_DATABASE: zabbix
+      MYSQL_USER: zabbix
+      MYSQL_PASSWORD: zabbix_password
+      MYSQL_ROOT_PASSWORD: root_password
+    volumes:
+      - mysql-data:/var/lib/mysql
+    networks:
+      - netvision-net
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_bin
+      - --default-authentication-plugin=mysql_native_password
+      - --skip-ssl
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Zabbix Server
+  zabbix-server:
+    image: zabbix/zabbix-server-mysql:latest
+    container_name: netvision-zabbix-server
+    restart: always
+    environment:
+      DB_SERVER_HOST: mysql
+      MYSQL_DATABASE: zabbix
+      MYSQL_USER: zabbix
+      MYSQL_PASSWORD: zabbix_password
+      MYSQL_ROOT_PASSWORD: root_password
+      DB_SERVER_DBNAME: zabbix
+      DB_SERVER_PORT: 3306
+    volumes:
+      - ./data/my.cnf:/etc/mysql/conf.d/my.cnf:ro
+    ports:
+      - "10051:10051"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - netvision-net
+    healthcheck:
+      test: ["CMD", "zabbix_server", "-R", "config_cache_reload"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Zabbix Web Interface
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-mysql:latest
+    container_name: netvision-zabbix-web
+    restart: always
+    environment:
+      DB_SERVER_HOST: mysql
+      MYSQL_DATABASE: zabbix
+      MYSQL_USER: zabbix
+      MYSQL_PASSWORD: zabbix_password
+      ZBX_SERVER_HOST: zabbix-server
+      PHP_TZ: Europe/Moscow
+    ports:
+      - "8080:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      zabbix-server:
+        condition: service_started
+    networks:
+      - netvision-net
+
+  # phpMyAdmin
+  phpmyadmin:
+    image: phpmyadmin:latest
+    container_name: netvision-phpmyadmin
+    restart: always
+    environment:
+      PMA_HOST: mysql
+      PMA_PORT: 3306
+      PMA_USER: root
+      PMA_PASSWORD: root_password
+      MYSQL_ROOT_PASSWORD: root_password
+      UPLOAD_LIMIT: 300M
+    ports:
+      - "8081:80"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    networks:
+      - netvision-net
+
+  # OpenLDAP Server
+  openldap:
+    image: osixia/openldap:latest
+    container_name: netvision-ldap
+    restart: always
+    environment:
+      LDAP_ORGANISATION: "NetVision Pro"
+      LDAP_DOMAIN: "netvision.local"
+      LDAP_ADMIN_PASSWORD: "admin"
+      LDAP_CONFIG_PASSWORD: "config"
+      LDAP_TLS: "false"
+    ports:
+      - "389:389"
+      - "636:636"
+    volumes:
+      - ldap-data:/var/lib/ldap
+      - ldap-config:/etc/ldap/slapd.d
+    networks:
+      - netvision-net
+
+  # phpLDAPadmin
+  phpldapadmin:
+    image: osixia/phpldapadmin:latest
+    container_name: netvision-phpldapadmin
+    restart: always
+    environment:
+      PHPLDAPADMIN_LDAP_HOSTS: "openldap"
+      PHPLDAPADMIN_HTTPS: "false"
+    ports:
+      - "8090:80"
+    depends_on:
+      - openldap
+    networks:
+      - netvision-net
+
+  # LDAP API Server
+  ldap-api:
+    image: node:20-alpine
+    container_name: netvision-ldap-api
+    restart: always
+    working_dir: /app
+    command: sh -c "npm install express cors ldapjs && node server/ldap-server.cjs"
+    ports:
+      - "3003:3003"
+    environment:
+      - LDAP_URL=ldap://openldap:389
+      - LDAP_BASE_DN=dc=netvision,dc=local
+      - LDAP_ADMIN_DN=cn=admin,dc=netvision,dc=local
+      - LDAP_ADMIN_PASSWORD=admin
+      - LDAP_USER_SEARCH_BASE=ou=users,dc=netvision,dc=local
+      - LDAP_GROUP_SEARCH_BASE=ou=groups,dc=netvision,dc=local
+      - LDAP_API_PORT=3003
+    volumes:
+      - ./server:/app/server
+    depends_on:
+      - openldap
+    networks:
+      - netvision-net
+
+  # Devices API Server (Zabbix + MySQL Integration)
+  devices-api:
+    image: node:20-alpine
+    container_name: netvision-devices-api
+    restart: always
+    working_dir: /app
+    command: sh -c "npm install express cors mysql2 axios && node server/devices-api.cjs"
+    ports:
+      - "3004:3004"
+    environment:
+      - MYSQL_HOST=mysql
+      - MYSQL_PORT=3306
+      - MYSQL_USER=zabbix
+      - MYSQL_PASSWORD=zabbix_password
+      - MYSQL_DATABASE=zabbix
+      - ZABBIX_URL=http://zabbix-web:8080/api_jsonrpc.php
+      - ZABBIX_USER=Admin
+      - ZABBIX_PASSWORD=zabbix
+      - DEVICES_API_PORT=3004
+    volumes:
+      - ./server:/app/server
+    depends_on:
+      mysql:
+        condition: service_healthy
+      zabbix-web:
+        condition: service_started
+    networks:
+      - netvision-net
+
+  # NetVision Pro Frontend
+  netvision-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: netvision-app
+    restart: always
+    ports:
+      - "3002:3002"
+    environment:
+      - VITE_ZABBIX_URL=http://localhost:8080/api_jsonrpc.php
+      - VITE_ZABBIX_USERNAME=Admin
+      - VITE_ZABBIX_PASSWORD=zabbix
+      - VITE_LDAP_ENABLED=true
+      - VITE_LDAP_API_URL=http://localhost:3003
+    depends_on:
+      zabbix-web:
+        condition: service_started
+      zabbix-server:
+        condition: service_started
+      ldap-api:
+        condition: service_started
+    networks:
+      - netvision-net
+    volumes:
+      - ./data:/app/data
+
+  # Telegram Bot - Техподдержка
+  telegram-bot:
+    build:
+      context: ./telegram-bot
+      dockerfile: Dockerfile
+    container_name: netvision-telegram-bot
+    restart: always
+    environment:
+      - BOT_TOKEN=7618866757:AAGgH2buya-olXcJ_y6ncULrOm8iEj2f1Bc
+      - ADMIN_ID=1837366949
+      - SUPPORT_CHANNEL_ID=-1003132495854
+    networks:
+      - netvision-net
+
+volumes:
+  mysql-data:
+    driver: local
+  ldap-data:
+    driver: local
+  ldap-config:
+    driver: local
+
+networks:
+  netvision-net:
+    driver: bridge

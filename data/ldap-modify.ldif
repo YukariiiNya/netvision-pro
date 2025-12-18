@@ -1,0 +1,14 @@
+dn: cn=admins,ou=groups,dc=netvision,dc=local
+changetype: modify
+add: member
+member: uid=ipetrov,ou=users,dc=netvision,dc=local
+
+dn: cn=operators,ou=groups,dc=netvision,dc=local
+changetype: modify
+add: member
+member: uid=msidorova,ou=users,dc=netvision,dc=local
+
+dn: cn=viewers,ou=groups,dc=netvision,dc=local
+changetype: modify
+add: member
+member: uid=akozlov,ou=users,dc=netvision,dc=local
